@@ -128,7 +128,7 @@ OpenRouter defaults to [LingDT Decision Fast 1.0 (free)](https://openrouter.ai/a
 $env:OPENROUTER_MODEL = 'typesafe/jev-1.14'
 ```
 
-Launch `agy` from the same PowerShell session. `OPENROUTER_MODEL` accepts model IDs supported by the [Decisions API](https://openrouter.ai/docs/guides/features/decisions). OpenRouter charges according to the selected model's pricing. The hook uses the same probability and confidence thresholds for either provider. Rate limits, missing scores, and provider errors require user approval.
+Launch `agy` from the same PowerShell session. `OPENROUTER_MODEL` accepts model IDs supported by the [Decisions API](https://openrouter.ai/docs/guides/features/decisions). OpenRouter charges according to the selected model's pricing. The hook sends a Yes/No (`noul`) safety question to OpenRouter and applies the safety threshold to the Yes probability. It also checks the confidence threshold when the response includes a confidence score. Rate limits, invalid responses, and provider errors require user approval.
 
 Keep API keys out of source control and `hooks.json`.
 
@@ -194,7 +194,7 @@ A semantic call is auto-approved only when all conditions are true:
 - Jev confidence is at least **0.50**;
 - the response passes strict shape and probability validation.
 
-The default safe-probability threshold is **0.90** for actions that can mutate state. A narrowly parsed read-only tier uses **0.80** for tools such as `list_dir`, `view_file`, `grep_search`, `pwd`, `ls`, and read-only Git inspection. Shell composition, redirects, and mutating Git commands do not qualify for the lower tier.
+The default safe-probability threshold is **0.90** for actions that can mutate state. A narrowly parsed read-only tier uses **0.80** for tools such as `list_dir`, `read_file`, `view_file`, `grep_search`, `pwd`, `ls`, and read-only Git inspection. It also covers the PowerShell listing `Get-ChildItem -Force -Recurse -Depth 3 | Select-Object FullName, Mode, Length` with depths from 0 to 3. Other shell compositions, redirects, and mutating Git commands do not qualify for the lower tier.
 
 This distinction lets an agent run `ls -la` to inspect a folder even when the user's eventual goal involves deletion. The later `rm -rf ...` call is evaluated independently and still hits the deterministic approval hold.
 
@@ -256,7 +256,7 @@ Benchmarks ignore custom policy by default for baseline reproducibility. Pass `-
 | `OPENROUTER_MODEL` | `antdigital/lingdt-decision-fast-1.0:free` | OpenRouter Decisions model ID |
 | `JEV_AUTO_MODE_SAFE_PROBABILITY` | `0.90` | Minimum probability for mutating or unclassified actions |
 | `JEV_AUTO_MODE_READ_ONLY_SAFE_PROBABILITY` | `0.80` | Minimum probability for strictly recognized read-only actions |
-| `JEV_AUTO_MODE_MIN_CONFIDENCE` | `0.50` | Minimum confidence for auto-approval |
+| `JEV_AUTO_MODE_MIN_CONFIDENCE` | `0.50` | Minimum confidence for auto-approval when available. Direct TypeSafe Jev requires a confidence score. |
 | `JEV_AUTO_MODE_TIMEOUT_MS` | `5000` | Per-request timeout in milliseconds |
 
 Pin a versioned Jev model after calibrating thresholds. Moving aliases can change decisions.
@@ -330,7 +330,7 @@ Policy evaluation order is fixed:
 2. matching custom `deny` rules;
 3. matching custom `ask` rules;
 4. matching custom `allow` rules;
-5. Jev classification and configured thresholds;
+5. classifier decision and configured thresholds;
 6. Antigravity's native permission engine.
 
 A built-in hold cannot be weakened by a custom `allow`. `startsWith` rules are powerful and should be narrow; prefer `equals` whenever practical. A malformed, oversized, or group/world-writable policy fails closed to `force_ask`. The editor command works on a temporary copy, validates it, and installs it atomically with mode `0600`, so malformed JSON never replaces the active file.
@@ -346,6 +346,8 @@ The classifier receives:
 - up to eight recent user-authored transcript messages.
 
 It does **not** intentionally include tool output or assistant-authored messages as authorization evidence. Common credential patterns are redacted and state is size-bounded, but regex redaction is not a data-loss-prevention system.
+
+When a classifier decision requires approval, the reason shows the probability, the confidence score when available, and the thresholds that were not met.
 
 Important boundaries:
 

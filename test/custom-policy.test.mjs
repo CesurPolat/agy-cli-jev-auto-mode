@@ -82,6 +82,7 @@ test("hook sends owner context to Jev and applies policy thresholds", async () =
   const result = await evaluateHook(
     { toolCall: { name: "run_command", args: { CommandLine: "npm run custom" } }, workspacePaths: ["/repo"] },
     {
+      provider: "jev",
       apiKey: "test",
       loadPolicyImpl: async () => ({ policy, path: "/test/policy.json", configured: true }),
       recentUserRequestsImpl: async () => ["Run the custom task"],

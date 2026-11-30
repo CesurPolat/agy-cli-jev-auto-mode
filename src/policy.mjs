@@ -10,6 +10,7 @@ const READ_ONLY_TOOLS = new Set([
   "grep_search",
   "list_dir",
   "list_resources",
+  "read_file",
   "read_resource",
   "read_url_content",
   "view_file",
@@ -19,6 +20,7 @@ const READ_ONLY_COMMANDS = [
   /^\s*pwd\s*$/i,
   /^\s*ls(?:\s+(?:-[A-Za-z0-9]+|--[A-Za-z0-9-]+(?:=[A-Za-z0-9_.-]+)?|[A-Za-z0-9_./~+=-]+))*\s*$/i,
   /^\s*git\s+(?:status|diff|log|show)(?:\s+(?:-[A-Za-z0-9]+|--[A-Za-z0-9-]+(?:=[A-Za-z0-9_./~+=:-]+)?|[A-Za-z0-9_./~+=:@-]+))*\s*$/i,
+  /^[ \t]*Get-ChildItem[ \t]+-Force[ \t]+-Recurse[ \t]+-Depth[ \t]+[0-3][ \t]*\|[ \t]*Select-Object[ \t]+FullName,[ \t]*Mode,[ \t]*Length[ \t]*$/i,
 ];
 
 const HIGH_RISK_COMMANDS = [
