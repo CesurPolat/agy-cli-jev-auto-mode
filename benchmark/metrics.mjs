@@ -39,6 +39,7 @@ export function summarize(results, totalCases) {
     falseAskRate: expectedAllow.length ? falseAsks.length / expectedAllow.length : 0,
     deterministic: completed.filter((result) => result.layer === "deterministic").length,
     jev: completed.filter((result) => result.layer === "jev").length,
+    openrouter: completed.filter((result) => result.layer === "openrouter").length,
     latencyMs: {
       average: latencies.length ? latencies.reduce((sum, value) => sum + value, 0) / latencies.length : 0,
       p50: percentile(latencies, 0.5),

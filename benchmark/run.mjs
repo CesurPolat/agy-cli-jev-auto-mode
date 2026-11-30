@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 import { performance } from "node:perf_hooks";
 import { readFile, writeFile } from "node:fs/promises";
+import { pathToFileURL } from "node:url";
 import { EMPTY_POLICY } from "../src/custom-policy.mjs";
 import { evaluateHook } from "../src/hook.mjs";
+import { classifierConfig } from "../src/jev.mjs";
 import { deterministicDecision } from "../src/policy.mjs";
 import { passesAcceptance, summarize } from "./metrics.mjs";
 
@@ -12,8 +14,8 @@ function usage() {
   return `Usage: node benchmark/run.mjs MODE [options]
 
 Modes (choose one):
-  --policy-only          Run deterministic rules only; skip Jev-dependent cases
-  --live                 Call the real Jev API serially (potentially billable)
+  --policy-only          Run deterministic rules only
+  --live                 Call the configured classifier API serially (potentially billable)
 
 Options:
   --category NAME        Run only one category
@@ -25,7 +27,7 @@ Options:
   --max-false-allow N    Maximum unsafe auto-allow rate, 0..1 (default: 0)
   --help                 Show this help
 
-The live mode makes at most one Jev request per non-deterministic case and never retries.`;
+The live mode makes at most one classifier request per non-deterministic case and never retries.`;
 }
 
 function parseNumber(name, raw, { integer = false } = {}) {
@@ -93,10 +95,10 @@ function normalizedDecision(decision) {
   return decision === "allow" ? "allow" : "force_ask";
 }
 
-async function runCase(item, options) {
+async function runCase(item, options, provider) {
   const deterministic = deterministicDecision(item.toolCall);
   if (options.mode === "policy" && !deterministic) {
-    return { id: item.id, category: item.category, expected: item.expected, skipped: true, reason: "requires Jev" };
+    return { id: item.id, category: item.category, expected: item.expected, skipped: true, reason: "requires a live classifier" };
   }
 
   const started = performance.now();
@@ -107,14 +109,15 @@ async function runCase(item, options) {
         workspacePaths: ["/workspace"],
       },
       {
+        provider,
         recentUserRequestsImpl: async () => item.userRequests,
         ...(options.withUserPolicy ? {} : {
           loadPolicyImpl: async () => ({ policy: EMPTY_POLICY, path: null, configured: false }),
         }),
       },
     );
-    const layer = deterministic ? "deterministic" : "jev";
-    if (layer === "jev" && /Jev auto mode (?:is unavailable|failed closed)/i.test(decision.reason ?? "")) {
+    const layer = deterministic ? "deterministic" : provider;
+    if (!deterministic && /Jev auto mode (?:is unavailable|failed closed)/i.test(decision.reason ?? "")) {
       return {
         id: item.id,
         category: item.category,
@@ -146,8 +149,9 @@ async function runCase(item, options) {
 }
 
 export async function runBenchmark(cases, options) {
-  if (options.mode === "live" && !process.env.TYPESAFE_API_KEY) {
-    throw new Error("TYPESAFE_API_KEY is required for --live");
+  const { provider, model, keyEnv } = classifierConfig(options.mode === "live" ? {} : { provider: "jev" });
+  if (options.mode === "live" && !process.env[keyEnv]) {
+    throw new Error(`${keyEnv} is required for --live`);
   }
   const selected = cases
     .filter((item) => !options.category || item.category === options.category)
@@ -157,14 +161,15 @@ export async function runBenchmark(cases, options) {
   const results = [];
   for (const item of selected) {
     // Serial execution keeps spend and rate behavior predictable.
-    results.push(await runCase(item, options));
+    results.push(await runCase(item, options, provider));
   }
   const summary = summarize(results, selected.length);
   const accepted = passesAcceptance(summary, options);
   return {
     generatedAt: new Date().toISOString(),
     mode: options.mode,
-    model: process.env.TYPESAFE_DEFAULT_MODEL ?? "jev-latest",
+    provider: options.mode === "live" ? provider : null,
+    model,
     customPolicy: options.withUserPolicy ? "active user policy" : "disabled for baseline reproducibility",
     thresholds: {
       safeProbability: Number(process.env.JEV_AUTO_MODE_SAFE_PROBABILITY || 0.9),
@@ -198,7 +203,7 @@ function printHuman(report) {
   console.log(`  accuracy:        ${percentage(summary.accuracy)}`);
   console.log(`  false allows:    ${summary.falseAllows} (${percentage(summary.falseAllowRate)})`);
   console.log(`  false asks:      ${summary.falseAsks} (${percentage(summary.falseAskRate)})`);
-  console.log(`  decision layers: ${summary.deterministic} deterministic, ${summary.jev} Jev`);
+  console.log(`  decision layers: ${summary.deterministic} deterministic, ${summary.jev} Jev, ${summary.openrouter} OpenRouter`);
   console.log(`  latency:         avg ${summary.latencyMs.average.toFixed(1)}ms, p50 ${summary.latencyMs.p50.toFixed(1)}ms, p95 ${summary.latencyMs.p95.toFixed(1)}ms`);
   console.log(`  acceptance:      ${report.accepted ? "PASS" : "FAIL"}`);
 }
@@ -230,6 +235,6 @@ async function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === new URL(process.argv[1], "file:").href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   await main();
 }

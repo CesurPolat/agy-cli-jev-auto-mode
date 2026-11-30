@@ -79,7 +79,7 @@ The implementation deliberately separates:
 
 - Antigravity CLI with `PreToolUse` hooks (`agy 1.1.13` and `1.2.7` tested)
 - Node.js 20+
-- A TypeSafe API key
+- A TypeSafe API key for direct Jev access or an OpenRouter API key
 
 ### 2. Install the plugin
 
@@ -93,7 +93,9 @@ agy plugin install .
 
 Restart Antigravity, then open `/hooks` and confirm that **Jev tool safety classifier** is active.
 
-### 3. Save the TypeSafe key
+### 3. Configure a classifier
+
+#### TypeSafe Jev (default)
 
 For Bash, enter the key without echoing it to the terminal:
 
@@ -109,7 +111,26 @@ Verify without printing the credential:
 [ -n "$TYPESAFE_API_KEY" ] && echo "TYPESAFE_API_KEY is set"
 ```
 
-Never commit the key or place it in `hooks.json`.
+#### OpenRouter Decisions
+
+Create an [OpenRouter API key](https://openrouter.ai/settings/keys). In PowerShell, set the provider and key in the session that starts `agy`.
+
+```powershell
+$env:JEV_AUTO_MODE_PROVIDER = 'openrouter'
+$openRouterKey = Read-Host 'OpenRouter API key' -AsSecureString
+$env:OPENROUTER_API_KEY = [System.Net.NetworkCredential]::new('', $openRouterKey).Password
+Remove-Variable openRouterKey
+```
+
+OpenRouter defaults to [LingDT Decision Fast 1.0 (free)](https://openrouter.ai/antdigital/lingdt-decision-fast-1.0:free). Set `OPENROUTER_MODEL` if you want to use [TypeSafe Jev 1.14](https://openrouter.ai/typesafe/jev-1.14) through OpenRouter.
+
+```powershell
+$env:OPENROUTER_MODEL = 'typesafe/jev-1.14'
+```
+
+Launch `agy` from the same PowerShell session. `OPENROUTER_MODEL` accepts model IDs supported by the [Decisions API](https://openrouter.ai/docs/guides/features/decisions). OpenRouter charges according to the selected model's pricing. The hook uses the same probability and confidence thresholds for either provider. Rate limits, missing scores, and provider errors require user approval.
+
+Keep API keys out of source control and `hooks.json`.
 
 ### 4. Put one permission namespace under auto mode
 
@@ -227,9 +248,12 @@ Benchmarks ignore custom policy by default for baseline reproducibility. Pass `-
 
 | Environment variable | Default | Purpose |
 | --- | --- | --- |
-| `TYPESAFE_API_KEY` | required | TypeSafe API credential |
+| `JEV_AUTO_MODE_PROVIDER` | `jev` | Select `jev` for TypeSafe or `openrouter` for OpenRouter Decisions |
+| `TYPESAFE_API_KEY` | required for `jev` | TypeSafe API credential |
 | `TYPESAFE_BASE_URL` | `https://api.typesafe.ai` | API base URL |
 | `TYPESAFE_DEFAULT_MODEL` | `jev-latest` | Jev alias or pinned version |
+| `OPENROUTER_API_KEY` | required for `openrouter` | OpenRouter API credential |
+| `OPENROUTER_MODEL` | `antdigital/lingdt-decision-fast-1.0:free` | OpenRouter Decisions model ID |
 | `JEV_AUTO_MODE_SAFE_PROBABILITY` | `0.90` | Minimum probability for mutating or unclassified actions |
 | `JEV_AUTO_MODE_READ_ONLY_SAFE_PROBABILITY` | `0.80` | Minimum probability for strictly recognized read-only actions |
 | `JEV_AUTO_MODE_MIN_CONFIDENCE` | `0.50` | Minimum confidence for auto-approval |
@@ -325,12 +349,12 @@ It does **not** intentionally include tool output or assistant-authored messages
 
 Important boundaries:
 
-- Jev's typed response prevents schema drift, not incorrect judgment.
+- A typed response can still contain an incorrect judgment.
 - Adversarial text may influence semantic classification.
 - Deterministic patterns are intentionally incomplete.
 - `allow` is safe only when Antigravity's native permission configuration remains intact.
 - A timeout may have been processed or billed, so the gate never retries automatically.
-- Review TypeSafe's current retention, processing, and regional terms before using sensitive repositories.
+- Review your chosen provider's retention, processing, and regional terms before using sensitive repositories.
 
 See [SECURITY.md](SECURITY.md) for reporting and deployment guidance.
 
@@ -338,7 +362,7 @@ See [SECURITY.md](SECURITY.md) for reporting and deployment guidance.
 
 ### Every call asks for approval
 
-- Confirm `TYPESAFE_API_KEY` exists in the environment that launched `agy`.
+- Confirm `TYPESAFE_API_KEY` or `OPENROUTER_API_KEY` for the selected provider exists in the environment that launched `agy`.
 - Open `/hooks` and confirm the plugin loaded.
 - Ensure the action has an explicit, scoped Antigravity `permissions.allow` rule.
 - Check whether the configured probability or confidence threshold is too strict for your labeled examples.
@@ -381,7 +405,7 @@ npm run benchmark
 npm run validate:plugin
 ```
 
-The unit tests mock all Jev requests. Only explicit `--live` benchmark mode calls TypeSafe.
+The unit tests mock provider requests. The `--live` benchmark uses the provider selected by `JEV_AUTO_MODE_PROVIDER`. The demo trace capture uses TypeSafe Jev.
 
 ## Project status
 

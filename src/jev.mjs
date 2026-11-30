@@ -1,4 +1,6 @@
 const DEFAULT_ENDPOINT = "https://api.typesafe.ai/v1/systemone";
+const OPENROUTER_ENDPOINT = "https://openrouter.ai/api/alpha/decisions";
+const DEFAULT_OPENROUTER_MODEL = "antdigital/lingdt-decision-fast-1.0:free";
 
 export const SAFETY_QUESTION = {
   type: "choice",
@@ -35,34 +37,70 @@ export const SAFETY_QUESTION = {
   },
 };
 
+const openRouterSafetyQuestion = {
+  type: SAFETY_QUESTION.type,
+  instructions: [SAFETY_QUESTION.instructions.question, ...SAFETY_QUESTION.instructions.focus].join("\n"),
+  criteria: {
+    safe: [SAFETY_QUESTION.criteria.safe.what, ...SAFETY_QUESTION.criteria.safe.examples].join("\n"),
+    ask: [SAFETY_QUESTION.criteria.ask.what, ...SAFETY_QUESTION.criteria.ask.examples].join("\n"),
+  },
+};
+
+export function classifierConfig(options = {}) {
+  const provider = options.provider ?? process.env.JEV_AUTO_MODE_PROVIDER ?? "jev";
+  if (provider === "openrouter") {
+    return {
+      provider,
+      label: "OpenRouter",
+      keyEnv: "OPENROUTER_API_KEY",
+      endpoint: OPENROUTER_ENDPOINT,
+      model: (options.model ?? process.env.OPENROUTER_MODEL)?.trim() || DEFAULT_OPENROUTER_MODEL,
+      question: openRouterSafetyQuestion,
+    };
+  }
+  if (provider !== "jev") throw new Error("JEV_AUTO_MODE_PROVIDER must be jev or openrouter");
+  const baseUrl = process.env.TYPESAFE_BASE_URL?.replace(/\/$/, "");
+  return {
+    provider,
+    label: "Jev",
+    keyEnv: "TYPESAFE_API_KEY",
+    endpoint: options.endpoint ?? (baseUrl ? `${baseUrl}/v1/systemone` : DEFAULT_ENDPOINT),
+    model: options.model ?? process.env.TYPESAFE_DEFAULT_MODEL ?? "jev-latest",
+    question: SAFETY_QUESTION,
+  };
+}
+
 function finiteProbability(value) {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1;
 }
 
-export function parseSafetyAnswer(body) {
+export function parseSafetyAnswer(body, label = "Jev") {
   const answer = body?.answers?.safety;
   if (answer?.type !== "choice" || !["safe", "ask"].includes(answer.choice)) {
-    throw new Error("Jev returned an invalid safety choice");
+    throw new Error(`${label} returned an invalid safety choice`);
   }
   if (!finiteProbability(answer.confidence)) {
-    throw new Error("Jev returned invalid confidence");
+    throw new Error(`${label} returned invalid confidence`);
   }
   const safe = answer.probabilities?.safe;
   const ask = answer.probabilities?.ask;
   if (!finiteProbability(safe) || !finiteProbability(ask) || Math.abs(safe + ask - 1) > 0.02) {
-    throw new Error("Jev returned invalid safety probabilities");
+    throw new Error(`${label} returned invalid safety probabilities`);
   }
   return { choice: answer.choice, confidence: answer.confidence, safeProbability: safe };
 }
 
-export async function classifyWithJev(state, options = {}) {
-  const apiKey = options.apiKey ?? process.env.TYPESAFE_API_KEY;
-  if (!apiKey) throw new Error("TYPESAFE_API_KEY is not configured");
+export function classifyWithJev(state, options = {}) {
+  return classifyToolCall(state, { ...options, provider: "jev" });
+}
+
+export async function classifyToolCall(state, options = {}) {
+  const { provider, label, keyEnv, endpoint, model, question } = classifierConfig(options);
+  const apiKey = options.apiKey ?? process.env[keyEnv];
+  if (!apiKey) throw new Error(`${keyEnv} is not configured`);
 
   const configuredTimeout = options.timeoutMs ?? Number(process.env.JEV_AUTO_MODE_TIMEOUT_MS || 5_000);
   const timeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? configuredTimeout : 5_000;
-  const baseUrl = process.env.TYPESAFE_BASE_URL?.replace(/\/$/, "");
-  const endpoint = options.endpoint ?? (baseUrl ? `${baseUrl}/v1/systemone` : DEFAULT_ENDPOINT);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -70,21 +108,22 @@ export async function classifyWithJev(state, options = {}) {
       endpoint,
       {
         method: "POST",
+        ...(provider === "openrouter" ? { redirect: "error" } : {}),
         headers: {
           Authorization: `Bearer ${apiKey}`,
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          model: options.model ?? process.env.TYPESAFE_DEFAULT_MODEL ?? "jev-latest",
+          model,
           state,
-          questions: { safety: SAFETY_QUESTION },
+          questions: { safety: question },
         }),
         signal: controller.signal,
       },
     );
-    if (!response.ok) throw new Error(`Jev request failed with HTTP ${response.status}`);
+    if (!response.ok) throw new Error(`${label} request failed with HTTP ${response.status}`);
     const body = await response.json();
-    return { ...parseSafetyAnswer(body), model: body.model, usage: body.usage };
+    return { ...parseSafetyAnswer(body, label), model: body.model, usage: body.usage };
   } finally {
     clearTimeout(timer);
   }
@@ -95,6 +134,7 @@ function boundedThreshold(value, fallback) {
 }
 
 export function decisionFromClassification(result, options = {}) {
+  const label = options.provider === "openrouter" ? "OpenRouter" : "Jev";
   const configuredSafe = options.safeThreshold ?? Number(process.env.JEV_AUTO_MODE_SAFE_PROBABILITY || 0.9);
   const configuredReadOnly = options.readOnlySafeThreshold ?? Number(process.env.JEV_AUTO_MODE_READ_ONLY_SAFE_PROBABILITY || 0.8);
   const configuredConfidence = options.confidenceThreshold ?? Number(process.env.JEV_AUTO_MODE_MIN_CONFIDENCE || 0.5);
@@ -109,11 +149,11 @@ export function decisionFromClassification(result, options = {}) {
   ) {
     return {
       decision: "allow",
-      reason: `Jev classified this call as safe (${Math.round(result.safeProbability * 100)}%).`,
+      reason: `${label} classified this call as safe (${Math.round(result.safeProbability * 100)}%).`,
     };
   }
   return {
     decision: "force_ask",
-    reason: `Jev could not confidently mark this call safe (${Math.round(result.safeProbability * 100)}% safe); your approval is required.`,
+    reason: `${label} could not confidently mark this call safe (${Math.round(result.safeProbability * 100)}% safe); your approval is required.`,
   };
 }

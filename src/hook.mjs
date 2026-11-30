@@ -2,7 +2,7 @@
 import { pathToFileURL } from "node:url";
 import { classifierState, recentUserRequests } from "./context.mjs";
 import { evaluatePolicyRules, loadPolicy } from "./custom-policy.mjs";
-import { classifyWithJev, decisionFromClassification } from "./jev.mjs";
+import { classifyToolCall, decisionFromClassification } from "./jev.mjs";
 import { deterministicDecision, isReadOnlyToolCall } from "./policy.mjs";
 
 async function readStdin() {
@@ -27,9 +27,11 @@ export async function evaluateHook(payload, options = {}) {
 
     const userRequests = await (options.recentUserRequestsImpl ?? recentUserRequests)(payload.transcriptPath);
     const state = classifierState(payload, userRequests, policy.context);
-    const classification = await classifyWithJev(state, options);
+    const provider = options.provider ?? process.env.JEV_AUTO_MODE_PROVIDER;
+    const classification = await classifyToolCall(state, { ...options, provider });
     const thresholdOptions = {
       ...options,
+      provider,
       readOnly: isReadOnlyToolCall(payload.toolCall),
     };
     if (thresholdOptions.safeThreshold === undefined && process.env.JEV_AUTO_MODE_SAFE_PROBABILITY === undefined) {

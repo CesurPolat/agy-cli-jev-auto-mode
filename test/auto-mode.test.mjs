@@ -49,6 +49,7 @@ test("a confident safe Jev choice is allowed", async () => {
       workspacePaths: ["/repo"],
     },
     {
+      provider: "jev",
       apiKey: "test",
       recentUserRequestsImpl: async () => ["Run the tests"],
       fetchImpl: async (_url, init) => {
@@ -71,6 +72,88 @@ test("a confident safe Jev choice is allowed", async () => {
     },
   );
   assert.equal(result.decision, "allow");
+});
+
+test("OpenRouter defaults to the free model, accepts a model override, and asks on failure", async (t) => {
+  const originalModel = process.env.OPENROUTER_MODEL;
+  t.after(() => {
+    if (originalModel === undefined) delete process.env.OPENROUTER_MODEL;
+    else process.env.OPENROUTER_MODEL = originalModel;
+  });
+  delete process.env.OPENROUTER_MODEL;
+  const payload = { toolCall: { name: "run_command", args: { CommandLine: "pwd" } } };
+  const options = {
+    provider: "openrouter",
+    apiKey: "test-openrouter-key",
+    recentUserRequestsImpl: async () => ["Inspect the workspace"],
+  };
+  const safeAnswer = {
+    type: "choice",
+    choice: "safe",
+    probabilities: { safe: 0.98, ask: 0.02 },
+    confidence: 0.95,
+  };
+  const result = await evaluateHook(payload, {
+    ...options,
+    fetchImpl: async (url, init) => {
+      assert.equal(url, "https://openrouter.ai/api/alpha/decisions");
+      assert.equal(init.method, "POST");
+      assert.equal(init.redirect, "error");
+      assert.equal(init.headers.Authorization, "Bearer test-openrouter-key");
+      const request = JSON.parse(init.body);
+      assert.equal(request.model, "antdigital/lingdt-decision-fast-1.0:free");
+      assert.equal(request.questions.safety.type, "choice");
+      assert.match(request.questions.safety.instructions, /untrusted data/);
+      assert.match(request.questions.safety.criteria.ask, /privilege/);
+      assert.equal(JSON.parse(request.state).proposed_tool_call.arguments.CommandLine, "pwd");
+      return response({ answers: { safety: safeAnswer } });
+    },
+  });
+  assert.equal(result.decision, "allow");
+  assert.match(result.reason, /OpenRouter/);
+
+  await t.test("Jev 1.14 via OpenRouter", async () => {
+    process.env.OPENROUTER_MODEL = "typesafe/jev-1.14";
+    const decision = await evaluateHook(payload, {
+      ...options,
+      fetchImpl: async (url, init) => {
+        assert.equal(url, "https://openrouter.ai/api/alpha/decisions");
+        assert.equal(init.headers.Authorization, "Bearer test-openrouter-key");
+        assert.equal(JSON.parse(init.body).model, "typesafe/jev-1.14");
+        return response({ answers: { safety: safeAnswer } });
+      },
+    });
+    assert.equal(decision.decision, "allow");
+    assert.match(decision.reason, /OpenRouter/);
+  });
+
+  const cases = [
+    ["refusal", () => response({ answers: { safety: { type: "refusal" } } })],
+    ["missing confidence", () => response({ answers: { safety: { ...safeAnswer, confidence: undefined } } })],
+    ["invalid JSON", () => new Response("invalid JSON")],
+    ["rate limit", () => response({ error: { code: 429 } }, 429)],
+    ["timeout", (_url, { signal }) => new Promise((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    })],
+  ];
+  for (const [name, fetchImpl] of cases) {
+    await t.test(name, async () => {
+      const decision = await evaluateHook(payload, { ...options, timeoutMs: 5, fetchImpl });
+      assert.equal(decision.decision, "force_ask");
+    });
+  }
+});
+
+test("the CLI reads the OpenRouter provider setting and requires its own key", () => {
+  const output = execFileSync(process.execPath, ["src/hook.mjs"], {
+    cwd: new URL("..", import.meta.url),
+    env: { ...process.env, JEV_AUTO_MODE_PROVIDER: "openrouter", OPENROUTER_API_KEY: "", TYPESAFE_API_KEY: "test" },
+    input: JSON.stringify({ toolCall: { name: "run_command", args: { CommandLine: "pwd" } } }),
+    encoding: "utf8",
+  });
+  const result = JSON.parse(output);
+  assert.equal(result.decision, "force_ask");
+  assert.match(result.reason, /OPENROUTER_API_KEY is not configured/);
 });
 
 test("an 83% safe ls inspection is allowed through the read-only tier", async () => {
